@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""LimitUpHunter 多行情源版。仅供研究，不构成投资建议。"""
+"""LimitUpHunter 多行情源版（代码格式兼容修复）。仅供研究，不构成投资建议。"""
 from __future__ import annotations
 import logging, re, sys, time, math
 from datetime import datetime
@@ -55,8 +55,23 @@ ALIASES = {
 }
 
 def clean_code(v):
-    s = re.sub(r"\D", "", str(v))
-    return s[-6:].zfill(6) if s else ""
+    """统一股票代码；特别处理腾讯接口可能返回的 600000.0 数值型代码。"""
+    if pd.isna(v):
+        return ""
+    raw = str(v).strip()
+    # pandas/接口把代码读成浮点数时，不能直接抽取数字：600000.0 会变成 000000。
+    if re.fullmatch(r"\d+\.0+", raw):
+        raw = raw.split(".", 1)[0]
+    # 科学计数法代码也尝试按整数还原。
+    if re.fullmatch(r"\d+(?:\.\d+)?[eE][+-]?\d+", raw):
+        try:
+            raw = str(int(float(raw)))
+        except (ValueError, OverflowError):
+            return ""
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return ""
+    return digits[-6:].zfill(6)
 
 def as_num(s):
     return pd.to_numeric(s.astype(str).str.replace("%", "", regex=False).str.replace(",", "", regex=False), errors="coerce")
@@ -64,6 +79,10 @@ def as_num(s):
 def standardize(raw, source):
     if not isinstance(raw, pd.DataFrame) or raw.empty:
         raise RuntimeError("接口返回空表")
+    # 清理列名，兼容上游接口偶发的空格、BOM 等变化。
+    raw = raw.copy()
+    raw.columns = [str(c).replace("\ufeff", "").strip() for c in raw.columns]
+    # 重新按清理后的列名映射，避免列名带不可见字符时整列变成空值。
     out = pd.DataFrame(index=raw.index)
     for target, candidates in ALIASES.items():
         col = next((c for c in candidates if c in raw.columns), None)
@@ -73,12 +92,15 @@ def standardize(raw, source):
     for c in out.columns:
         if c not in ("代码", "名称"):
             out[c] = as_num(out[c])
-    out = out[out["代码"].str.match(r"^(000|001|002|003|300|301|600|601|603|605|688|689|430|8|9)")]
+    # 覆盖沪深主板、创业板、科创板及北交所（含 920 新代码段）。
+    code_mask = out["代码"].str.match(r"^(000|001|002|003|300|301|600|601|603|605|688|689|430|8|9)", na=False)
+    code_count = int(code_mask.sum())
+    out = out[code_mask]
     out = out[~out["名称"].str.contains(r"ST|退市|退", case=False, na=False)]
     out = out[(out["最新价"] > 0) & out["代码"].ne("")]
     out = out.drop_duplicates("代码").reset_index(drop=True)
     if len(out) < 500:
-        raise RuntimeError(f"有效A股数量异常：{len(out)}，拒绝使用不完整快照")
+        raise RuntimeError(f"有效A股数量异常：{len(out)}（识别到符合A股代码规则{code_count}条；请检查代码列/最新价列格式），拒绝使用不完整快照")
     out["数据源"] = source
     return out
 
