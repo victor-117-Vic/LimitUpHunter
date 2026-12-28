@@ -96,7 +96,7 @@ def fetch_all_sources():
             df = standardize(raw, name)
             logging.info("%s成功：%s只，字段可用：%s", name, len(df),
                          ",".join(c for c in ["最新价","涨跌幅","成交额","昨收","量比","换手率"] if df[c].notna().sum()))
-            valid.append(df)
+            valid.append((name, df))
         except Exception as e:
             errors.append((name, str(e)))
             if is_rate_limited(e):
@@ -109,7 +109,7 @@ def fetch_all_sources():
         raise RuntimeError("所有行情源均失败。请检查网络、AkShare版本及日志。"+detail)
 
     # 按股票代码合并：逐字段取可用值的中位数，避免简单拼接造成重复。
-    merged = pd.concat(valid, ignore_index=True)
+    merged = pd.concat([df for _, df in valid], ignore_index=True)
     fields = ["最新价","涨跌幅","成交额","昨收","量比","换手率","涨速","振幅","60日涨幅"]
     rows = []
     for code, group in merged.groupby("代码", sort=False):
@@ -127,8 +127,8 @@ def fetch_all_sources():
     result = result[(result["最新价"] > 0) & (result["价格偏差"] <= 1.0)].copy()
     if len(result) < 500:
         raise RuntimeError(f"交叉校验后仅剩{len(result)}只，数据质量不足，停止生成候选")
-    logging.info("融合完成：%s只股票；可用行情源：%s", len(result), "、".join(v[0] for v in valid))
-    return result.reset_index(drop=True), [v[0] for v in valid], errors
+    logging.info("融合完成：%s只股票；可用行情源：%s", len(result), "、".join(name for name, _ in valid))
+    return result.reset_index(drop=True), [name for name, _ in valid], errors
 
 def scale(series, lo, hi):
     return ((pd.to_numeric(series, errors="coerce")-lo)/(hi-lo)*100).clip(0,100)
